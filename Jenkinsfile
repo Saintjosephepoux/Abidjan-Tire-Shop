@@ -8,6 +8,9 @@ pipeline {
 
     environment {
         DOCKER_IMAGE = 'saintmathias/abidjan-tire-shop'
+        CONTAINER_NAME = 'abidjan-tire-shop-jenkins'
+        HOST_PORT = '8084'
+        DATA_DIR = '/home/ec2-user/docker-data/abidjan-tire-shop-jenkins'
     }
 
     stages {
@@ -82,11 +85,48 @@ pipeline {
                 }
             }
         }
+
+        stage('Deploy to EC2') {
+            steps {
+                echo 'Deploying new Docker image to EC2'
+
+                sh '''
+
+                    docker stop ${CONTAINER_NAME} || true
+                    docker rm ${CONTAINER_NAME} || true
+
+                    docker run -d \
+                      --name ${CONTAINER_NAME} \
+                      -p ${HOST_PORT}:8081 \
+                      -v ${DATA_DIR}:/app/data:Z \
+                      --restart unless-stopped \
+                      ${DOCKER_IMAGE}:${BUILD_NUMBER}
+
+                    echo "Waiting for application startup..."
+                    sleep 15
+
+                    for attempt in $(seq 1 12); do
+                        if curl -fsS http://localhost:${HOST_PORT}/ \
+                           -o /dev/null; then
+                            echo "Deployment successful: HTTP 200"
+                            exit 0
+                        fi
+
+                        echo "Waiting for application... attempt $attempt"
+                        sleep 5
+                    done
+
+                    echo "Deployment health check failed"
+                    docker logs --tail 50 ${CONTAINER_NAME}
+                    exit 1
+                '''
+            }
+        }
     }
 
     post {
         success {
-            echo 'Abidjan Tire Shop pipeline completed successfully!'
+            echo 'Abidjan Tire Shop CI/CD pipeline completed successfully!'
         }
 
         failure {
@@ -94,3 +134,4 @@ pipeline {
         }
     }
 }
+
