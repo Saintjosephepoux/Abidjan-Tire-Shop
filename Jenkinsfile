@@ -175,6 +175,7 @@ pipeline {
             }
         }
 
+    }
 
     post {
         success {
