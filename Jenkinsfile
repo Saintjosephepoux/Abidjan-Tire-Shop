@@ -86,43 +86,95 @@ pipeline {
             }
         }
 
+
         stage('Deploy to EC2') {
             steps {
-                echo 'Deploying new Docker image to EC2'
+                echo 'Deploying new Docker image with automatic rollback'
 
                 sh '''
+                    # Remember the currently running image
+                    PREVIOUS_IMAGE=$(docker inspect \
+                      --format='{{.Config.Image}}' \
+                      "$CONTAINER_NAME" 2>/dev/null || true)
 
-                    docker stop ${CONTAINER_NAME} || true
-                    docker rm ${CONTAINER_NAME} || true
+                    echo "Previous image: $PREVIOUS_IMAGE"
+                    echo "New image: ${DOCKER_IMAGE}:${BUILD_NUMBER}"
 
-                    docker run -d \
-                      --name ${CONTAINER_NAME} \
-                      -p ${HOST_PORT}:8081 \
-                      -v ${DATA_DIR}:/app/data:Z \
+                    # Stop and remove the old container
+                    docker stop "$CONTAINER_NAME" || true
+                    docker rm "$CONTAINER_NAME" || true
+
+                    # Start the new version
+                    if ! docker run -d \
+                      --name "$CONTAINER_NAME" \
+                      -p "${HOST_PORT}:8081" \
+                      -v "${DATA_DIR}:/app/data:Z" \
                       --restart unless-stopped \
-                      ${DOCKER_IMAGE}:${BUILD_NUMBER}
+                      "${DOCKER_IMAGE}:${BUILD_NUMBER}"; then
 
-                    echo "Waiting for application startup..."
-                    sleep 15
+                        echo "New container failed to start"
+                    else
+                        echo "Waiting for application startup..."
+                        sleep 15
 
-                    for attempt in $(seq 1 12); do
-                        if curl -fsS http://localhost:${HOST_PORT}/ \
-                           -o /dev/null; then
-                            echo "Deployment successful: HTTP 200"
-                            exit 0
+                        # Test the new application
+                        for attempt in $(seq 1 12); do
+                            if curl -fsS \
+                              "http://localhost:${HOST_PORT}/" \
+                              -o /dev/null; then
+
+                                echo "Deployment successful: HTTP 200"
+                                exit 0
+                            fi
+
+                            echo "Waiting for application... attempt $attempt"
+                            sleep 5
+                        done
+
+                        echo "New deployment health check failed"
+                        docker logs --tail 50 "$CONTAINER_NAME"
+                    fi
+
+                    # Roll back to the previous version
+                    echo "Starting automatic rollback..."
+
+                    docker stop "$CONTAINER_NAME" || true
+                    docker rm "$CONTAINER_NAME" || true
+
+                    if [ -n "$PREVIOUS_IMAGE" ]; then
+
+                        if docker run -d \
+                          --name "$CONTAINER_NAME" \
+                          -p "${HOST_PORT}:8081" \
+                          -v "${DATA_DIR}:/app/data:Z" \
+                          --restart unless-stopped \
+                          "$PREVIOUS_IMAGE"; then
+
+                            echo "Waiting for previous version..."
+                            sleep 15
+
+                            if curl -fsS \
+                              "http://localhost:${HOST_PORT}/" \
+                              -o /dev/null; then
+
+                                echo "Rollback successful: $PREVIOUS_IMAGE"
+                            else
+                                echo "WARNING: Previous version did not pass health check"
+                                docker logs --tail 50 "$CONTAINER_NAME"
+                            fi
+                        else
+                            echo "ERROR: Could not restart previous version"
                         fi
 
-                        echo "Waiting for application... attempt $attempt"
-                        sleep 5
-                    done
+                    else
+                        echo "ERROR: No previous image available for rollback"
+                    fi
 
-                    echo "Deployment health check failed"
-                    docker logs --tail 50 ${CONTAINER_NAME}
                     exit 1
                 '''
             }
         }
-    }
+
 
     post {
         success {
