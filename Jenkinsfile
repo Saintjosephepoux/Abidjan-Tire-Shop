@@ -87,104 +87,130 @@ pipeline {
         }
 
 
+
+
         stage('Deploy to EC2') {
             steps {
-                echo 'Deploying new Docker image with automatic rollback'
+                echo 'Deploying with container-preserving automatic rollback'
 
                 sh '''
-                    # Remember the currently running image
+                    set -eu
+
+                    PREVIOUS_CONTAINER="${CONTAINER_NAME}-previous"
+
+                    # 1. Confirm the current container exists
+                    if ! docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+                        echo "ERROR: Current application container does not exist."
+                        exit 1
+                    fi
+
                     PREVIOUS_IMAGE=$(docker inspect \
-                      --format='{{.Config.Image}}' \
-                      "$CONTAINER_NAME" 2>/dev/null || true)
+                        --format='{{.Config.Image}}' \
+                        "$CONTAINER_NAME")
 
                     echo "Previous image: $PREVIOUS_IMAGE"
                     echo "New image: ${DOCKER_IMAGE}:${BUILD_NUMBER}"
 
-                    # Stop and remove the old container
-                    docker stop "$CONTAINER_NAME" || true
-                    docker rm "$CONTAINER_NAME" || true
+                    # 2. Prevent overwriting an existing backup
+                    if docker inspect "$PREVIOUS_CONTAINER" >/dev/null 2>&1; then
+                        echo "ERROR: Previous container already exists."
+                        echo "Resolve it before starting another deployment."
+                        exit 1
+                    fi
 
-                    # Start the new version
-                    if ! docker run -d \
-                      --name "$CONTAINER_NAME" \
-                      -p "${HOST_PORT}:8081" \
-                      -v "${DATA_DIR}:/app/data:Z" \
-                      --restart unless-stopped \
-                      "${DOCKER_IMAGE}:${BUILD_NUMBER}"; then
+                    # 3. Stop the existing container
+                    if ! docker stop "$CONTAINER_NAME"; then
+                        echo "ERROR: Could not stop original container."
+                        exit 1
+                    fi
 
-                        echo "New container failed to start"
-                    else
-                        echo "Waiting for application startup..."
-                        sleep 15
+                    # 4. Preserve the existing container
+                    if ! docker rename "$CONTAINER_NAME" "$PREVIOUS_CONTAINER"; then
+                        echo "ERROR: Could not rename original container."
+                        docker start "$CONTAINER_NAME" || true
+                        exit 1
+                    fi
 
-                        # Test the new application
+                    echo "Previous container safely preserved."
+
+                    # 5. Start the new version
+                    if docker run -d \
+                        --name "$CONTAINER_NAME" \
+                        -p "${HOST_PORT}:8081" \
+                        -v "${DATA_DIR}:/app/data:Z" \
+                        --restart unless-stopped \
+                        "${DOCKER_IMAGE}:${BUILD_NUMBER}"; then
+
+                        echo "New container started."
+
+                        # 6. Check application health
                         for attempt in $(seq 1 12); do
                             if curl -fsS \
-                              "http://localhost:${HOST_PORT}/" \
-                              -o /dev/null; then
+                                "http://localhost:${HOST_PORT}/" \
+                                -o /dev/null; then
 
-                                echo "Deployment successful: HTTP 200"
+                                echo "New deployment successful: HTTP 200"
+
+                                # 7. Remove previous container after success
+                                if docker rm "$PREVIOUS_CONTAINER"; then
+                                    echo "Previous container removed."
+                                else
+                                    echo "WARNING: Previous container cleanup failed."
+                                fi
+
                                 exit 0
                             fi
 
-                            echo "Waiting for application... attempt $attempt"
+                            echo "Health check attempt $attempt failed."
                             sleep 5
                         done
 
-                        echo "New deployment health check failed"
-                        docker logs --tail 50 "$CONTAINER_NAME"
-                    fi
-
-                    # Roll back to the previous version
-                    echo "Starting automatic rollback..."
-
-                    docker stop "$CONTAINER_NAME" || true
-                    docker rm "$CONTAINER_NAME" || true
-
-                    if [ -n "$PREVIOUS_IMAGE" ]; then
-
-                        if docker run -d \
-                          --name "$CONTAINER_NAME" \
-                          -p "${HOST_PORT}:8081" \
-                          -v "${DATA_DIR}:/app/data:Z" \
-                          --restart unless-stopped \
-                          "$PREVIOUS_IMAGE"; then
-
-                            echo "Waiting for previous version..."
-                            sleep 15
-
-                            if curl -fsS \
-                              "http://localhost:${HOST_PORT}/" \
-                              -o /dev/null; then
-
-                                echo "Rollback successful: $PREVIOUS_IMAGE"
-                            else
-                                echo "WARNING: Previous version did not pass health check"
-                                docker logs --tail 50 "$CONTAINER_NAME"
-                            fi
-                        else
-                            echo "ERROR: Could not restart previous version"
-                        fi
+                        echo "ERROR: New application failed health checks."
 
                     else
-                        echo "ERROR: No previous image available for rollback"
+                        echo "ERROR: New container failed to start."
                     fi
 
+                    # 8. Automatic rollback
+                    echo "Starting automatic rollback..."
+
+                    docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+                    # 9. Restore the original container name
+                    if ! docker rename "$PREVIOUS_CONTAINER" "$CONTAINER_NAME"; then
+                        echo "CRITICAL: Could not restore original container name."
+                        exit 1
+                    fi
+
+                    # 10. Restart original application
+                    if ! docker start "$CONTAINER_NAME"; then
+                        echo "CRITICAL: Original container could not restart."
+                        docker logs --tail 50 "$CONTAINER_NAME"
+                        exit 1
+                    fi
+
+                    echo "Previous container restarted."
+
+                    # 11. Verify rollback health
+                    for attempt in $(seq 1 12); do
+                        if curl -fsS \
+                            "http://localhost:${HOST_PORT}/" \
+                            -o /dev/null; then
+
+                            echo "Rollback successful: $PREVIOUS_IMAGE"
+                            exit 1
+                        fi
+
+                        echo "Rollback health check attempt $attempt failed."
+                        sleep 5
+                    done
+
+                    # 12. Report unsuccessful rollback
+                    echo "CRITICAL: Rollback application is unhealthy."
+                    docker logs --tail 50 "$CONTAINER_NAME"
                     exit 1
                 '''
             }
         }
-
-    }
-
-    post {
-        success {
-            echo 'Abidjan Tire Shop CI/CD pipeline completed successfully!'
-        }
-
-        failure {
-            echo 'Abidjan Tire Shop pipeline failed. Check the stage logs.'
-        }
     }
 }
-
