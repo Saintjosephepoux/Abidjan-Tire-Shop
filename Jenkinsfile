@@ -213,4 +213,55 @@ pipeline {
             }
         }
     }
+
+    post {
+        success {
+            emailext(
+                to: 'itdevopstx7@gmail.com',
+                subject: "SUCCESS: ${env.JOB_NAME} - Build #${env.BUILD_NUMBER}",
+                mimeType: 'text/html',
+                body: """
+                    <h2>Abidjan Tire Shop Deployment Successful</h2>
+                    <p><b>Job:</b> ${env.JOB_NAME}</p>
+                    <p><b>Build:</b> #${env.BUILD_NUMBER}</p>
+                    <p><b>Status:</b> SUCCESS</p>
+                    <p>The application deployment completed successfully.</p>
+                    <p><a href="${env.BUILD_URL}">View Jenkins Build</a></p>
+                """
+            )
+        }
+
+        failure {
+            emailext(
+                to: 'itdevopstx7@gmail.com',
+                subject: "FAILURE: ${env.JOB_NAME} - Build #${env.BUILD_NUMBER}",
+                mimeType: 'text/html',
+                body: """
+                    <h2>Abidjan Tire Shop Pipeline Failed</h2>
+                    <p><b>Job:</b> ${env.JOB_NAME}</p>
+                    <p><b>Build:</b> #${env.BUILD_NUMBER}</p>
+                    <p><b>Status:</b> FAILURE</p>
+                    <p>Please review the Jenkins console output.</p>
+                    <p><a href="${env.BUILD_URL}console">View Console Output</a></p>
+                """
+            )
+        }
+
+        unstable {
+            emailext(
+                to: 'itdevopstx7@gmail.com',
+                subject: "UNSTABLE: ${env.JOB_NAME} - Build #${env.BUILD_NUMBER}",
+                body: "The Jenkins build is unstable. Review: ${env.BUILD_URL}console"
+            )
+        }
+
+        aborted {
+            emailext(
+                to: 'itdevopstx7@gmail.com',
+                subject: "ABORTED: ${env.JOB_NAME} - Build #${env.BUILD_NUMBER}",
+                body: "The Jenkins build was aborted. Review: ${env.BUILD_URL}console"
+            )
+        }
+    }
+
 }
