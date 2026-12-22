@@ -143,29 +143,48 @@ pipeline {
 
                         echo "New container started."
 
-                        # 6. Check application health
-                        for attempt in $(seq 1 12); do
-                            if curl -fsS \
-                                "http://localhost:${HOST_PORT}/" \
-                                -o /dev/null; then
+                        # 6. Wait for Docker health status
+                        HEALTH_STATUS="starting"
 
-                                echo "New deployment successful: HTTP 200"
+                        for attempt in $(seq 1 36); do
+                            HEALTH_STATUS=$(docker inspect \
+                                --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' \
+                                "$CONTAINER_NAME" 2>/dev/null || echo "missing")
 
-                                # 7. Remove previous container after success
-                                if docker rm "$PREVIOUS_CONTAINER"; then
-                                    echo "Previous container removed."
-                                else
-                                    echo "WARNING: Previous container cleanup failed."
-                                fi
+                            echo "Docker health status: $HEALTH_STATUS (attempt $attempt/36)"
 
-                                exit 0
-                            fi
+                            case "$HEALTH_STATUS" in
+                                healthy)
+                                    echo "New deployment successful: Docker reports healthy."
 
-                            echo "Health check attempt $attempt failed."
-                            sleep 5
+                                    # 7. Remove previous container after success
+                                    if docker rm "$PREVIOUS_CONTAINER"; then
+                                        echo "Previous container removed."
+                                    else
+                                        echo "WARNING: Previous container cleanup failed."
+                                    fi
+
+                                    exit 0
+                                    ;;
+                                unhealthy)
+                                    echo "ERROR: New application is unhealthy."
+                                    break
+                                    ;;
+                                missing)
+                                    echo "ERROR: New container has no Docker health check."
+                                    break
+                                    ;;
+                                starting)
+                                    sleep 5
+                                    ;;
+                                *)
+                                    echo "ERROR: Unexpected Docker health status: $HEALTH_STATUS"
+                                    break
+                                    ;;
+                            esac
                         done
 
-                        echo "ERROR: New application failed health checks."
+                        echo "ERROR: New application did not become healthy within the allowed time."
 
                     else
                         echo "ERROR: New container failed to start."
